@@ -58,7 +58,7 @@ export async function GET(request: Request) {
 
     console.log(`Daily discovery: GH Archive=${ghArchiveResult.upserted}, HN=${hnResult.upserted}, Reddit=${redditResult.upserted}`);
 
-    // Stage 2: Fetch trending from GitHub search + Score
+    // Stage 2: Fetch trending from GitHub search
     const fetchRes = await fetch(`${baseUrl}/api/pipeline/fetch`, {
       method: "POST",
       headers,
@@ -71,7 +71,20 @@ export async function GET(request: Request) {
 
     const fetchResult = await fetchRes.json();
 
-    // Stage 3: Generate posts
+    // Stage 3: Score all repos
+    const scoreRes = await fetch(`${baseUrl}/api/pipeline/score`, {
+      method: "POST",
+      headers,
+    });
+
+    if (!scoreRes.ok) {
+      const body = await scoreRes.text();
+      throw new Error(`Score stage failed: ${body}`);
+    }
+
+    const scoreResult = await scoreRes.json();
+
+    // Stage 4: Generate posts
     const genRes = await fetch(`${baseUrl}/api/pipeline/generate`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
@@ -85,7 +98,7 @@ export async function GET(request: Request) {
 
     const genResult = await genRes.json();
 
-    // Stage 4: Personalize feeds for all users with contexts
+    // Stage 5: Personalize feeds for all users with contexts
     const personalizeRes = await fetch(`${baseUrl}/api/pipeline/personalize-all`, {
       method: "POST",
       headers,
@@ -105,7 +118,7 @@ export async function GET(request: Request) {
         status: "completed",
         finished_at: new Date().toISOString(),
         repos_fetched: fetchResult.repos_fetched + totalDiscovered,
-        repos_scored: fetchResult.repos_scored,
+        repos_scored: scoreResult.repos_scored,
         posts_generated: genResult.posts_generated,
       })
       .eq("id", run.id);
@@ -119,7 +132,7 @@ export async function GET(request: Request) {
         reddit: redditResult.upserted || 0,
       },
       repos_fetched: fetchResult.repos_fetched,
-      repos_scored: fetchResult.repos_scored,
+      repos_scored: scoreResult.repos_scored,
       posts_generated: genResult.posts_generated,
       users_personalized: personalizeResult.users_processed || 0,
     });

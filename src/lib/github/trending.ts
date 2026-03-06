@@ -33,46 +33,18 @@ export async function fetchTrendingRepos(): Promise<GitHubSearchResult[]> {
     }
   }
 
-  // 1. Brand new repos (created last 24h, sorted by stars)
-  const q1 = await searchRepos(
-    `created:>${daysAgo(1)} stars:>5`,
-    "stars",
-    30,
-  );
-  addUnique(q1.items);
-
-  // 2. New this week (created last 7d, 50+ stars)
-  const q2 = await searchRepos(
-    `created:>${daysAgo(7)} stars:>50`,
-    "stars",
-    30,
-  );
-  addUnique(q2.items);
-
-  // 3. New this month (created last 30d, 200+ stars)
-  const q3 = await searchRepos(
-    `created:>${daysAgo(30)} stars:>200`,
-    "stars",
-    30,
-  );
-  addUnique(q3.items);
-
-  // 4. Surging established repos (recently pushed, 1000+ stars)
-  const q4 = await searchRepos(
-    `stars:>1000 pushed:>${daysAgo(2)}`,
-    "stars",
-    20,
-  );
-  addUnique(q4.items);
-
-  // 5. Language-specific: pick 2 random languages per run
+  // Run all GitHub search queries in parallel
   const shuffled = [...TOP_LANGUAGES].sort(() => Math.random() - 0.5);
-  for (const lang of shuffled.slice(0, 2)) {
-    const q = await searchRepos(
-      `language:${lang} created:>${daysAgo(7)} stars:>20`,
-      "stars",
-      15,
-    );
+  const [q1, q2, q3, q4, q5, q6] = await Promise.all([
+    searchRepos(`created:>${daysAgo(1)} stars:>5`, "stars", 30),
+    searchRepos(`created:>${daysAgo(7)} stars:>50`, "stars", 30),
+    searchRepos(`created:>${daysAgo(30)} stars:>200`, "stars", 30),
+    searchRepos(`stars:>1000 pushed:>${daysAgo(2)}`, "stars", 20),
+    searchRepos(`language:${shuffled[0]} created:>${daysAgo(7)} stars:>20`, "stars", 15),
+    searchRepos(`language:${shuffled[1]} created:>${daysAgo(7)} stars:>20`, "stars", 15),
+  ]);
+
+  for (const q of [q1, q2, q3, q4, q5, q6]) {
     addUnique(q.items);
   }
 

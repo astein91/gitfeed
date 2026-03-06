@@ -6,7 +6,7 @@ import { generatePost } from "@/lib/ai/generate-post";
 import { computeSignal } from "@/lib/scoring/signals";
 import { CATEGORIES } from "@/lib/constants";
 
-export const maxDuration = 120;
+export const maxDuration = 60;
 
 export async function POST(request: Request) {
   const authHeader = request.headers.get("authorization");
@@ -27,7 +27,6 @@ export async function POST(request: Request) {
         score,
         star_velocity,
         star_acceleration_z,
-        multi_signal_bonus,
         period,
         repos!inner (
           id,
@@ -50,8 +49,15 @@ export async function POST(request: Request) {
       return NextResponse.json({ success: true, posts_generated: 0 });
     }
 
+    // Deduplicate by repo_id (keep highest-scored entry per repo)
+    const uniqueByRepo = new Map<number, (typeof topRepos)[number]>();
+    for (const r of topRepos) {
+      if (!uniqueByRepo.has(r.repo_id)) uniqueByRepo.set(r.repo_id, r);
+    }
+    const dedupedRepos = [...uniqueByRepo.values()];
+
     // Filter out repos that already have any post
-    const repoIds = topRepos.map((r) => r.repo_id);
+    const repoIds = dedupedRepos.map((r) => r.repo_id);
     const { data: existingPosts } = await db
       .from("agent_posts")
       .select("repo_id")
@@ -60,62 +66,69 @@ export async function POST(request: Request) {
     const existingPostRepoIds = new Set(
       (existingPosts || []).map((p) => p.repo_id),
     );
-    const toGenerate = topRepos
+    // Limit to 10 posts per run (daily cadence, no need for more)
+    const toGenerate = dedupedRepos
       .filter((r) => !existingPostRepoIds.has(r.repo_id))
-      .slice(0, 50);
+      .slice(0, 10);
 
+    // Generate posts in parallel batches of 3
     let generated = 0;
+    const BATCH = 3;
 
-    for (const entry of toGenerate) {
-      const repo = entry.repos as unknown as {
-        id: number;
-        full_name: string;
-        description: string | null;
-        language: string | null;
-        stars: number;
-        forks: number;
-        topics: string[];
-        created_at: string;
-        first_seen_at: string;
-      };
+    for (let i = 0; i < toGenerate.length; i += BATCH) {
+      const batch = toGenerate.slice(i, i + BATCH);
+      const results = await Promise.allSettled(
+        batch.map(async (entry) => {
+          const repo = entry.repos as unknown as {
+            id: number;
+            full_name: string;
+            description: string | null;
+            language: string | null;
+            stars: number;
+            forks: number;
+            topics: string[];
+            created_at: string;
+            first_seen_at: string;
+          };
 
-      try {
-        const readme = await fetchReadme(repo.full_name);
+          const readme = await fetchReadme(repo.full_name);
 
-        const post = await generatePost({
-          ...repo,
-          star_velocity: entry.star_velocity,
-          readme,
-        });
+          const post = await generatePost({
+            ...repo,
+            star_velocity: entry.star_velocity,
+            readme,
+          });
 
-        const category = (CATEGORIES as readonly string[]).includes(post.category)
-          ? post.category
-          : "Other";
+          const category = (CATEGORIES as readonly string[]).includes(post.category)
+            ? post.category
+            : "Other";
 
-        const signal = computeSignal({
-          stars: repo.stars,
-          star_acceleration_z: entry.star_acceleration_z,
-          multi_signal_bonus: entry.multi_signal_bonus,
-          created_at: repo.created_at,
-          first_seen_at: repo.first_seen_at,
-        });
+          const signal = computeSignal({
+            stars: repo.stars,
+            star_acceleration_z: entry.star_acceleration_z,
+            created_at: repo.created_at,
+            first_seen_at: repo.first_seen_at,
+          });
 
-        await db.from("agent_posts").insert({
-          repo_id: repo.id,
-          title: post.title,
-          summary: post.summary,
-          target_audience: post.target_audience,
-          category,
-          signal,
-          period: entry.period,
-          model_used: "claude-haiku-4-5-20251001",
-          pipeline_run_id: pipelineRunId,
-        });
+          await db.from("agent_posts").insert({
+            repo_id: repo.id,
+            title: post.title,
+            summary: post.summary,
+            target_audience: post.target_audience,
+            category,
+            signal,
+            period: entry.period,
+            model_used: "claude-haiku-4-5-20251001",
+            pipeline_run_id: pipelineRunId,
+          });
 
-        generated++;
-        console.log(`Generated post for ${repo.full_name}`);
-      } catch (err) {
-        console.error(`Failed to generate post for ${repo.full_name}:`, err);
+          console.log(`Generated post for ${repo.full_name}`);
+        }),
+      );
+
+      for (const r of results) {
+        if (r.status === "fulfilled") generated++;
+        else console.error("Post generation failed:", r.reason);
       }
     }
 

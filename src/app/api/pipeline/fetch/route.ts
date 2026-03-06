@@ -1,7 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
 import { fetchTrendingRepos } from "@/lib/github/trending";
-import { scoreAllRepos } from "@/lib/scoring/rank";
 import { upsertDiscoveredRepo } from "@/lib/discovery/upsert";
 
 export const maxDuration = 60;
@@ -16,22 +15,25 @@ export async function POST(request: Request) {
   const db = createAdminClient();
 
   try {
-    // Stage 1: Fetch trending repos from GitHub
+    // Fetch trending repos from GitHub and upsert
     const repos = await fetchTrendingRepos();
 
+    // Upsert in parallel batches of 10
     let upsertedCount = 0;
-    for (const repo of repos) {
-      const id = await upsertDiscoveredRepo(db, repo, "github_search");
-      if (id !== null) upsertedCount++;
+    const BATCH = 10;
+    for (let i = 0; i < repos.length; i += BATCH) {
+      const batch = repos.slice(i, i + BATCH);
+      const results = await Promise.allSettled(
+        batch.map((repo) => upsertDiscoveredRepo(db, repo, "github_search")),
+      );
+      for (const r of results) {
+        if (r.status === "fulfilled" && r.value !== null) upsertedCount++;
+      }
     }
-
-    // Stage 2: Score all repos
-    const scoredCount = await scoreAllRepos();
 
     return NextResponse.json({
       success: true,
       repos_fetched: upsertedCount,
-      repos_scored: scoredCount,
     });
   } catch (error) {
     console.error("Fetch pipeline error:", error);

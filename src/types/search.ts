@@ -56,8 +56,6 @@ export interface PersonalizedFeedItem {
   star_velocity: number;
   score: number;
   star_acceleration_z: number;
-  multi_signal_bonus: number;
-  social_heat: number;
   relevance_reason: string;
   relevance_score: number;
 }

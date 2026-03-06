@@ -1,18 +1,13 @@
 import type { RepoSnapshot } from "@/types/database";
 
-/**
- * Compute z-score of the latest velocity against historical velocities.
- * Uses last 14 days of snapshots sorted ascending by captured_at.
- *
- * Cold start (< 3 snapshots): fallback to min(velocity / 20, 1) * 0.5
- */
-export function computeAccelerationZScore(
-  snapshots: Pick<RepoSnapshot, "stars" | "forks" | "open_issues" | "captured_at">[],
-  field: "stars" | "forks" | "open_issues",
-): number {
-  if (snapshots.length < 2) return 0;
+type Snapshot = Pick<RepoSnapshot, "stars" | "captured_at">;
 
-  // Compute velocities between consecutive snapshot pairs (units/hour)
+/**
+ * Compute relative velocities (% growth per hour) between consecutive snapshots.
+ * Uses (stars_gained / base_stars) / hours so that +10 stars on a 200-star repo
+ * weighs more than +10 on a 50K-star repo.
+ */
+function relativeVelocities(snapshots: Snapshot[]): number[] {
   const velocities: number[] = [];
   for (let i = 1; i < snapshots.length; i++) {
     const dt =
@@ -20,105 +15,107 @@ export function computeAccelerationZScore(
         new Date(snapshots[i - 1].captured_at).getTime()) /
       3_600_000;
     if (dt <= 0) continue;
-    velocities.push((snapshots[i][field] - snapshots[i - 1][field]) / dt);
+    const base = snapshots[i - 1].stars || 1; // avoid division by zero
+    const gained = snapshots[i].stars - snapshots[i - 1].stars;
+    velocities.push(gained / base / dt);
   }
+  return velocities;
+}
 
-  if (velocities.length === 0) return 0;
-
-  // Cold start: not enough history for meaningful z-score
-  if (velocities.length < 3) {
-    const latest = velocities[velocities.length - 1];
-    return Math.min(Math.max(latest, 0) / 20, 1) * 0.5;
-  }
-
-  const latest = velocities[velocities.length - 1];
-  const mean = velocities.reduce((s, v) => s + v, 0) / velocities.length;
+function zScore(values: number[]): { z: number; mean: number; stddev: number } {
+  const latest = values[values.length - 1];
+  const mean = values.reduce((s, v) => s + v, 0) / values.length;
   const variance =
-    velocities.reduce((s, v) => s + (v - mean) ** 2, 0) / velocities.length;
+    values.reduce((s, v) => s + (v - mean) ** 2, 0) / values.length;
   const stddev = Math.sqrt(variance);
 
-  if (stddev === 0) return latest > 0 ? 0.5 : 0;
+  if (stddev === 0) return { z: latest > 0 ? 2 : 0, mean, stddev };
+  return { z: (latest - mean) / stddev, mean, stddev };
+}
 
-  const z = (latest - mean) / stddev;
-  // Clamp to [0, 1] for scoring
+/**
+ * Clamp a raw z-score to [0, 1] for scoring. z=4 maps to 1.0.
+ */
+function clampZ(z: number): number {
   return Math.max(0, Math.min(z / 4, 1));
 }
 
-/**
- * Multi-signal bonus: rewards repos where 2+ independent signals fire together.
- * Counts how many of [starZ, forkZ, issueZ, socialHeat] exceed 0.15.
- * 2 active = 0.4, 3 = 0.7, 4 = 1.0, scaled by geometric mean of active values.
- */
-export function computeMultiSignalBonus(
-  starZ: number,
-  forkZ: number,
-  issueZ: number,
-  socialHeat: number,
-): number {
-  const signals = [starZ, forkZ, issueZ, socialHeat];
-  const active = signals.filter((s) => s > 0.15);
-  const count = active.length;
-
-  if (count < 2) return 0;
-
-  const baseBonus = count === 2 ? 0.4 : count === 3 ? 0.7 : 1.0;
-  const geoMean = Math.pow(
-    active.reduce((p, v) => p * v, 1),
-    1 / count,
-  );
-
-  return baseBonus * Math.min(geoMean / 0.5, 1);
+export interface PopulationStats {
+  mean: number;
+  stddev: number;
 }
 
 /**
- * Time-decayed social heat across all platforms.
- * Uses 24h half-life. engagement = points + comments * 2, normalized to 500.
+ * Compute star acceleration z-score using relative velocity (% growth/hr),
+ * with confidence-weighted blend toward population stats for cold-start repos.
+ *
+ * - Relative velocity: (stars_gained / total_stars) / hours
+ * - Population blend: c * self_z + (1-c) * population_z, where c = min(velocities / 7, 1)
+ * - Cold start (< 2 snapshots): returns 0
  */
-export function computeSocialHeat(
-  mentions: {
-    points: number;
-    comments: number;
-    mentioned_at: string;
-  }[],
+export function computeStarAcceleration(
+  snapshots: Snapshot[],
+  population: PopulationStats | null,
 ): number {
-  if (mentions.length === 0) return 0;
+  if (snapshots.length < 2) return 0;
 
-  const halfLife = 24 * 3_600_000; // 24 hours
-  const now = Date.now();
-  let total = 0;
+  const velocities = relativeVelocities(snapshots);
+  if (velocities.length === 0) return 0;
 
-  for (const m of mentions) {
-    const engagement = m.points + m.comments * 2;
-    const age = now - new Date(m.mentioned_at).getTime();
-    const decay = Math.pow(0.5, age / halfLife);
-    total += engagement * decay;
+  const latest = velocities[velocities.length - 1];
+  const confidence = Math.min(velocities.length / 7, 1);
+
+  // Self z-score (needs >= 3 velocities for meaningful stats)
+  let selfZ = 0;
+  if (velocities.length >= 3) {
+    selfZ = clampZ(zScore(velocities).z);
+  } else {
+    // With 1-2 velocities, self z-score is unreliable — weight toward population
+    selfZ = 0;
   }
 
-  return Math.min(total / 500, 1);
+  // Population z-score
+  let popZ = 0;
+  if (population && population.stddev > 0) {
+    popZ = clampZ((latest - population.mean) / population.stddev);
+  }
+
+  return confidence * selfZ + (1 - confidence) * popZ;
 }
 
 /**
- * Size discount: inverse log penalty for large repos.
- * 100 stars → 0.6, 1000 → 0.4, 100K → 0
+ * Compute population stats (mean, stddev) for relative velocities across all repos.
+ * Called once per scoring run, result passed into each repo's computeStarAcceleration.
  */
-export function computeSizeDiscount(stars: number): number {
-  if (stars <= 1) return 1;
-  return Math.max(0, 1 - Math.log10(stars) / 5);
+export function computePopulationStats(
+  allSnapshots: Map<number, Snapshot[]>,
+): PopulationStats {
+  const allVelocities: number[] = [];
+
+  for (const snapshots of allSnapshots.values()) {
+    const velocities = relativeVelocities(snapshots);
+    if (velocities.length > 0) {
+      allVelocities.push(velocities[velocities.length - 1]);
+    }
+  }
+
+  if (allVelocities.length === 0) return { mean: 0, stddev: 0 };
+
+  const mean =
+    allVelocities.reduce((s, v) => s + v, 0) / allVelocities.length;
+  const variance =
+    allVelocities.reduce((s, v) => s + (v - mean) ** 2, 0) /
+    allVelocities.length;
+
+  return { mean, stddev: Math.sqrt(variance) };
 }
 
 /**
- * Novelty: 3-day decay for new-to-us repos.
+ * Exponential time decay with 48-hour half-life.
+ * A repo whose latest snapshot is 48h old gets 0.5x, 96h gets 0.25x, etc.
  */
-export function computeNovelty(firstSeenAt: string): number {
-  const hours = (Date.now() - new Date(firstSeenAt).getTime()) / 3_600_000;
-  return Math.max(0, 1 - hours / (3 * 24));
-}
-
-/**
- * Commit freshness: pushed in last 48h = 1, decays to 0.
- */
-export function computeCommitFreshness(pushedAt: string): number {
+export function computeDecay(latestSnapshotAt: string): number {
   const hours =
-    (Date.now() - new Date(pushedAt).getTime()) / 3_600_000;
-  return Math.max(0, 1 - hours / 48);
+    (Date.now() - new Date(latestSnapshotAt).getTime()) / 3_600_000;
+  return Math.exp(-hours / (48 * Math.LN2));
 }

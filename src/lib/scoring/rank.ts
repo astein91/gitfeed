@@ -1,17 +1,14 @@
 import { createAdminClient } from "@/lib/supabase/admin";
 import {
-  computeAccelerationZScore,
-  computeMultiSignalBonus,
-  computeSocialHeat,
-  computeSizeDiscount,
-  computeNovelty,
-  computeCommitFreshness,
+  computeStarAcceleration,
+  computePopulationStats,
+  computeDecay,
 } from "@/lib/scoring/acceleration";
 
 export async function scoreAllRepos(): Promise<number> {
   const db = createAdminClient();
 
-  // Batch 1: all repos with at least 100 stars (filter out bot noise)
+  // Batch 1: all repos with at least 200 stars
   const { data: repos, error } = await db
     .from("repos")
     .select("*")
@@ -25,14 +22,14 @@ export async function scoreAllRepos(): Promise<number> {
   ).toISOString();
   const { data: allSnapshots } = await db
     .from("repo_snapshots")
-    .select("repo_id, stars, forks, open_issues, captured_at")
+    .select("repo_id, stars, captured_at")
     .gte("captured_at", fourteenDaysAgo)
     .order("captured_at", { ascending: true });
 
   // Group snapshots by repo_id
   const snapshotsByRepo = new Map<
     number,
-    { stars: number; forks: number; open_issues: number; captured_at: string }[]
+    { stars: number; captured_at: string }[]
   >();
   if (allSnapshots) {
     for (const s of allSnapshots) {
@@ -42,25 +39,8 @@ export async function scoreAllRepos(): Promise<number> {
     }
   }
 
-  // Batch 3: social mentions from last 72h (one query)
-  const threeDaysAgo = new Date(Date.now() - 72 * 3_600_000).toISOString();
-  const { data: recentMentions } = await db
-    .from("social_mentions")
-    .select("repo_id, points, comments, mentioned_at")
-    .gte("mentioned_at", threeDaysAgo);
-
-  // Group mentions by repo_id
-  const mentionsByRepo = new Map<
-    number,
-    { points: number; comments: number; mentioned_at: string }[]
-  >();
-  if (recentMentions) {
-    for (const m of recentMentions) {
-      const arr = mentionsByRepo.get(m.repo_id);
-      if (arr) arr.push(m);
-      else mentionsByRepo.set(m.repo_id, [m]);
-    }
-  }
+  // Compute population stats once for cold-start blending
+  const population = computePopulationStats(snapshotsByRepo);
 
   // Score all repos
   const scored: {
@@ -82,33 +62,21 @@ export async function scoreAllRepos(): Promise<number> {
 
   for (const repo of repos) {
     const snapshots = snapshotsByRepo.get(repo.id) || [];
-    const mentions = mentionsByRepo.get(repo.id) || [];
 
-    // Acceleration z-scores
-    const starZ = computeAccelerationZScore(snapshots, "stars");
-    const forkZ = computeAccelerationZScore(snapshots, "forks");
-    const issueZ = computeAccelerationZScore(snapshots, "open_issues");
+    // Star acceleration (relative velocity z-score with population blend)
+    const starZ = computeStarAcceleration(snapshots, population);
 
-    // Social heat (time-decayed cross-platform)
-    const socialHeat = computeSocialHeat(mentions);
+    // Time decay based on latest snapshot age
+    const latestSnapshot = snapshots.length > 0
+      ? snapshots[snapshots.length - 1].captured_at
+      : repo.updated_at;
+    const decay = computeDecay(latestSnapshot);
 
-    // Multi-signal bonus
-    const multiSignal = computeMultiSignalBonus(starZ, forkZ, issueZ, socialHeat);
+    // Final score
+    const score = starZ * decay;
 
-    // Size discount
-    const sizeDiscount = computeSizeDiscount(repo.stars);
-
-    // Novelty (3-day decay)
-    const novelty = computeNovelty(repo.first_seen_at);
-
-    // Commit freshness (48h decay)
-    const freshness = computeCommitFreshness(
-      repo.pushed_at || repo.created_at,
-    );
-
-    // Raw star/fork velocity from latest 2 snapshots (kept for backward compat)
+    // Raw star velocity from latest 2 snapshots (kept for display)
     let starVelocity = 0;
-    let forkVelocity = 0;
     if (snapshots.length >= 2) {
       const curr = snapshots[snapshots.length - 1];
       const prev = snapshots[snapshots.length - 2];
@@ -118,35 +86,23 @@ export async function scoreAllRepos(): Promise<number> {
         3_600_000;
       if (dt > 0) {
         starVelocity = (curr.stars - prev.stars) / dt;
-        forkVelocity = (curr.forks - prev.forks) / dt;
       }
     }
-
-    // Weighted score
-    const score =
-      0.30 * starZ +
-      0.10 * forkZ +
-      0.08 * issueZ +
-      0.15 * multiSignal +
-      0.12 * socialHeat +
-      0.10 * novelty +
-      0.05 * freshness +
-      0.10 * sizeDiscount;
 
     scored.push({
       repo_id: repo.id,
       period: "daily",
       score,
       star_velocity: starVelocity,
-      fork_velocity: forkVelocity,
+      fork_velocity: 0,
       star_acceleration_z: starZ,
-      fork_acceleration_z: forkZ,
-      issue_acceleration_z: issueZ,
-      multi_signal_bonus: multiSignal,
-      social_heat: socialHeat,
-      novelty_factor: novelty,
-      commit_freshness: freshness,
-      size_discount: sizeDiscount,
+      fork_acceleration_z: 0,
+      issue_acceleration_z: 0,
+      multi_signal_bonus: 0,
+      social_heat: 0,
+      novelty_factor: 0,
+      commit_freshness: 0,
+      size_discount: 0,
       snapshots_used: snapshots.length,
     });
   }
