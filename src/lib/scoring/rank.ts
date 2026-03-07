@@ -128,14 +128,15 @@ export async function scoreAllRepos(): Promise<number> {
   return scored.length;
 }
 
-function stripMarkdownHeaders(text: string): string {
+function stripMarkdown(text: string): string {
   return text
-    .replace(/^#{1,6}\s+.*$/gm, "")
-    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
-    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/```[\s\S]*?```/g, "")
-    .replace(/`[^`]+`/g, (m) => m.slice(1, -1))
-    .replace(/[*_~]+/g, "")
+    .replace(/<[^>]+>/g, "")              // strip HTML tags
+    .replace(/^#{1,6}\s+.*$/gm, "")       // strip markdown headers
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")  // strip images
+    .replace(/\[([^\]]*)\]\([^)]*\)/g, "$1") // links → text only
+    .replace(/```[\s\S]*?```/g, "")        // strip code blocks
+    .replace(/`[^`]+`/g, (m) => m.slice(1, -1)) // inline code → text
+    .replace(/[*_~]+/g, "")               // strip emphasis markers
     .replace(/\n{2,}/g, "\n")
     .trim();
 }
@@ -161,7 +162,7 @@ export async function backfillReadmeExcerpts(
     const results = await Promise.allSettled(
       batch.map(async (repo) => {
         const raw = await fetchReadme(repo.full_name);
-        const excerpt = raw ? stripMarkdownHeaders(raw).slice(0, 500) : "";
+        const excerpt = raw ? stripMarkdown(raw).slice(0, 500) : "";
         return { id: repo.id, excerpt };
       }),
     );
