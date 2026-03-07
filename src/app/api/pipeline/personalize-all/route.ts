@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { personalizeFeed } from "@/lib/ai/personalize-feed";
+import { personalizeFeed, blendResults } from "@/lib/ai/personalize-feed";
 import type { FeedSummary } from "@/lib/ai/personalize-feed";
 import type { UserContext } from "@/types/search";
 
@@ -35,7 +35,7 @@ export async function POST(request: Request) {
   const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const { data: feedRows, error: feedError } = await admin
     .from("feed_view")
-    .select("post_id, full_name, description, title, summary, stars, language, topics")
+    .select("post_id, full_name, description, title, summary, stars, language, topics, score")
     .gte("generated_at", cutoff)
     .order("generated_at", { ascending: false })
     .limit(200);
@@ -54,8 +54,13 @@ export async function POST(request: Request) {
 
   for (const ctx of contexts as UserContext[]) {
     try {
-      const ranked = await personalizeFeed(feedItems, ctx.projects, ctx.interests);
-      if (ranked.length === 0) continue;
+      const aiRanked = await personalizeFeed(feedItems, ctx.projects, ctx.interests);
+      if (aiRanked.length === 0) continue;
+
+      const scoreMap = new Map(
+        feedItems.map((f) => [f.post_id, f.score ?? 0]),
+      );
+      const ranked = blendResults(aiRanked, scoreMap);
 
       // Delete old cache for this user
       await admin

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createAuthServerClient } from "@/lib/supabase/auth-server";
 import { createAdminClient } from "@/lib/supabase/admin";
-import { personalizeFeed } from "@/lib/ai/personalize-feed";
+import { personalizeFeed, blendResults } from "@/lib/ai/personalize-feed";
 import type { FeedSummary } from "@/lib/ai/personalize-feed";
 import type { UserContext } from "@/types/search";
 
@@ -53,8 +53,10 @@ export async function POST(request: NextRequest) {
     const cacheTime = new Date(cached[0].computed_at).getTime();
     const contextTime = new Date(ctx.updated_at).getTime();
 
-    // Cache is valid if it was computed after the last context update
-    if (cacheTime >= contextTime) {
+    const cacheAge = Date.now() - cacheTime;
+    const maxAge = 12 * 60 * 60 * 1000; // 12 hours
+    // Cache is valid if computed after last context update AND less than 12h old
+    if (cacheTime >= contextTime && cacheAge < maxAge) {
       // Join cached post_ids with full feed data
       const postIds = cached.map((c) => c.post_id);
       const { data: feedRows } = await admin
@@ -89,7 +91,7 @@ export async function POST(request: NextRequest) {
   const cutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000).toISOString();
   const { data: feedRows, error: feedError } = await admin
     .from("feed_view")
-    .select("post_id, full_name, description, title, summary, stars, language, topics")
+    .select("post_id, full_name, description, title, summary, stars, language, topics, score")
     .gte("generated_at", cutoff)
     .order("generated_at", { ascending: false })
     .limit(200);
@@ -102,7 +104,11 @@ export async function POST(request: NextRequest) {
 
   let ranked;
   try {
-    ranked = await personalizeFeed(feedItems, ctx.projects, ctx.interests);
+    const aiRanked = await personalizeFeed(feedItems, ctx.projects, ctx.interests);
+    const scoreMap = new Map(
+      feedItems.map((f) => [f.post_id, f.score ?? 0]),
+    );
+    ranked = blendResults(aiRanked, scoreMap);
   } catch (e) {
     console.error("Personalization failed, returning empty:", e);
     return NextResponse.json({ items: [], total: 0 });

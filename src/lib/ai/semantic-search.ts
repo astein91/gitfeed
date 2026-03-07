@@ -11,45 +11,52 @@ function getClient(): GoogleGenAI {
   return ai;
 }
 
-interface RepoSummary {
-  post_id: number;
+export interface RepoCandidate {
+  repo_id: number;
   full_name: string;
   description: string | null;
   title: string;
+  summary: string;
   language: string | null;
   topics: string[];
   stars: number;
-  score: number;
 }
 
-interface SearchResult {
-  post_id: number;
+interface RankedResult {
+  repo_id: number;
   relevance: number;
 }
 
-export async function semanticSearch(
+/**
+ * Re-ranks a pre-filtered list of repo candidates using Gemini.
+ * Expects a small shortlist (30-50 items) from FTS, not the full corpus.
+ * Returns repo_ids ordered by semantic relevance.
+ */
+export async function semanticRerank(
   query: string,
-  repos: RepoSummary[],
+  candidates: RepoCandidate[],
 ): Promise<number[]> {
-  if (repos.length === 0) return [];
+  if (candidates.length === 0) return [];
 
   const client = getClient();
 
-  const compact = repos.map((r) => ({
-    id: r.post_id,
+  const compact = candidates.map((r) => ({
+    id: r.repo_id,
     name: r.full_name,
-    desc: r.description?.slice(0, 100) ?? "",
+    desc: r.description?.slice(0, 80) ?? "",
     title: r.title,
+    summary: r.summary?.slice(0, 80) ?? "",
     lang: r.language,
     topics: r.topics?.slice(0, 4) ?? [],
     stars: r.stars,
   }));
 
-  const prompt = `You are a search engine for trending GitHub repositories.
+  const prompt = `You are a search re-ranker for GitHub repositories.
 
 User query: "${query}"
 
-Match repos that are semantically relevant to this query. Think broadly:
+These repos already matched a keyword search. Re-rank them by semantic relevance.
+Think broadly:
 - "games" should match game engines, sprite tools, game physics, Unity plugins, etc.
 - "AI" should match LLM tools, ML frameworks, data pipelines, model serving, etc.
 - "web" should match frontend frameworks, CSS tools, bundlers, APIs, etc.
@@ -57,36 +64,36 @@ Match repos that are semantically relevant to this query. Think broadly:
 Repositories:
 ${JSON.stringify(compact)}
 
-Return JSON: { "results": [{ "post_id": N, "relevance": 0.0-1.0 }] }
+Return JSON: { "results": [{ "repo_id": N, "relevance": 0.0-1.0 }] }
 
 Rules:
 - Return only repos with relevance >= 0.3
 - Order by relevance descending
 - Max 20 results`;
 
-  const response = await client.models.generateContent({
-    model: MODEL,
-    contents: prompt,
-    config: {
-      responseMimeType: "application/json",
-      temperature: 0,
-    },
-  });
-
-  const text = response.text ?? "";
-  const jsonMatch = text.match(/\{[\s\S]*\}/);
-  if (!jsonMatch) {
-    console.error("semantic-search: no JSON in response:", text.slice(0, 200));
-    return [];
-  }
-
   try {
-    const parsed = JSON.parse(jsonMatch[0]) as { results: SearchResult[] };
+    const response = await client.models.generateContent({
+      model: MODEL,
+      contents: prompt,
+      config: {
+        responseMimeType: "application/json",
+        temperature: 0,
+      },
+    });
+
+    const text = response.text ?? "";
+    const jsonMatch = text.match(/\{[\s\S]*\}/);
+    if (!jsonMatch) {
+      console.error("semantic-rerank: no JSON in response:", text.slice(0, 200));
+      return candidates.map((c) => c.repo_id);
+    }
+
+    const parsed = JSON.parse(jsonMatch[0]) as { results: RankedResult[] };
     return (parsed.results || [])
       .filter((r) => r.relevance >= 0.3)
-      .map((r) => r.post_id);
+      .map((r) => r.repo_id);
   } catch (e) {
-    console.error("semantic-search: JSON parse failed:", e);
-    return [];
+    console.error("semantic-rerank failed, returning FTS order:", e);
+    return candidates.map((c) => c.repo_id);
   }
 }

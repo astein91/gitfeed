@@ -21,6 +21,29 @@ export interface FeedSummary {
   stars: number;
   language: string | null;
   topics: string[];
+  score: number | null;
+}
+
+function blendScore(relevance: number, trending: number, maxTrending: number): number {
+  const norm = maxTrending > 0 ? trending / maxTrending : 0;
+  return relevance * 0.7 + norm * 0.3;
+}
+
+export function blendResults(
+  ranked: RankedResult[],
+  scoreMap: Map<number, number>,
+): RankedResult[] {
+  const maxTrending = Math.max(0, ...scoreMap.values());
+  return ranked
+    .map((r) => ({
+      ...r,
+      relevance_score: blendScore(
+        r.relevance_score,
+        scoreMap.get(r.post_id) ?? 0,
+        maxTrending,
+      ),
+    }))
+    .sort((a, b) => b.relevance_score - a.relevance_score);
 }
 
 export async function personalizeFeed(

@@ -1,4 +1,6 @@
 import { createAdminClient } from "@/lib/supabase/admin";
+import { embedText } from "@/lib/ai/embeddings";
+import type { RepoSearchItem } from "@/types/database";
 
 export interface FtsResult {
   post_id: number;
@@ -65,4 +67,53 @@ export async function searchFeedMultiple(
   }
 
   return deduped;
+}
+
+export async function searchRepos(
+  query: string,
+  maxResults: number = 30,
+): Promise<RepoSearchItem[]> {
+  const db = createAdminClient();
+  const { data, error } = await db.rpc("search_repos", {
+    search_query: query,
+    max_results: maxResults,
+  });
+
+  if (error) {
+    console.error(`search_repos failed for "${query}":`, error.message);
+    return [];
+  }
+
+  return (data as RepoSearchItem[]) || [];
+}
+
+export async function searchReposSemantic(
+  query: string,
+  maxResults: number = 20,
+): Promise<RepoSearchItem[]> {
+  const vector = await embedText(query);
+  if (!vector.length) {
+    console.error("searchReposSemantic: empty embedding for query:", query);
+    return [];
+  }
+
+  const db = createAdminClient();
+  const vectorStr = `[${vector.join(",")}]`;
+  const { data, error } = await db.rpc("search_repos_semantic", {
+    query_embedding: vectorStr,
+    max_results: maxResults,
+  });
+
+  if (error) {
+    console.error(`search_repos_semantic failed for "${query}":`, error.message);
+    return [];
+  }
+
+  // Map similarity → search_rank for consistent RepoSearchItem shape
+  return ((data as (Omit<RepoSearchItem, "search_rank"> & { similarity: number })[]) || []).map(
+    (r) => ({
+      ...r,
+      search_rank: r.similarity,
+    }),
+  );
 }

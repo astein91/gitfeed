@@ -286,7 +286,7 @@ export function FeedContainer() {
           ) : (
             <div className="space-y-4">
               {items.map((item) => (
-                <PostCard key={item.post_id} item={item} />
+                <PostCard key={item.repo_id ?? item.post_id} item={item} />
               ))}
 
               {loadingMore && (

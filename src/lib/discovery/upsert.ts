@@ -36,13 +36,38 @@ export async function upsertDiscoveredRepo(
     return null;
   }
 
-  // Insert snapshot
-  await db.from("repo_snapshots").insert({
-    repo_id: upserted.id,
-    stars: repo.stargazers_count,
-    forks: repo.forks_count,
-    open_issues: repo.open_issues_count,
-  });
+  // One snapshot per repo per day: update if exists today, insert otherwise
+  const todayStart = new Date();
+  todayStart.setUTCHours(0, 0, 0, 0);
+  const todayEnd = new Date();
+  todayEnd.setUTCHours(23, 59, 59, 999);
+
+  const { data: existingSnap } = await db
+    .from("repo_snapshots")
+    .select("id")
+    .eq("repo_id", upserted.id)
+    .gte("captured_at", todayStart.toISOString())
+    .lte("captured_at", todayEnd.toISOString())
+    .limit(1)
+    .maybeSingle();
+
+  if (existingSnap) {
+    await db
+      .from("repo_snapshots")
+      .update({
+        stars: repo.stargazers_count,
+        forks: repo.forks_count,
+        open_issues: repo.open_issues_count,
+      })
+      .eq("id", existingSnap.id);
+  } else {
+    await db.from("repo_snapshots").insert({
+      repo_id: upserted.id,
+      stars: repo.stargazers_count,
+      forks: repo.forks_count,
+      open_issues: repo.open_issues_count,
+    });
+  }
 
   // Upsert into repo_sources
   await db

@@ -37,28 +37,18 @@ export default async function PostPage({
           ← Back to feed
         </Link>
 
-        <article className="border border-zinc-800 rounded-xl bg-zinc-900/50 p-6">
+        <article className="border border-zinc-800 rounded-xl bg-zinc-900/50 p-4 sm:p-6">
           {/* Header */}
-          <div className="flex items-start gap-4 mb-4">
+          <div className="flex items-start gap-3 sm:gap-4 mb-4">
             <img
               src={item.owner_avatar}
               alt=""
-              className="w-12 h-12 rounded-lg bg-zinc-800"
+              className="w-10 h-10 sm:w-12 sm:h-12 rounded-lg bg-zinc-800"
             />
             <div className="flex-1 min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="text-xl font-bold text-zinc-100 leading-tight">
-                  {item.title}
-                </h1>
-                {item.signal && SIGNAL_BADGES[item.signal as SignalType] && (
-                  <span
-                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-zinc-800 ${SIGNAL_BADGES[item.signal as SignalType].color}`}
-                  >
-                    {SIGNAL_BADGES[item.signal as SignalType].emoji}{" "}
-                    {SIGNAL_BADGES[item.signal as SignalType].label}
-                  </span>
-                )}
-              </div>
+              <h1 className="text-base sm:text-xl font-bold text-zinc-100 leading-tight">
+                {item.title}
+              </h1>
               <a
                 href={repoUrl}
                 target="_blank"
@@ -67,6 +57,19 @@ export default async function PostPage({
               >
                 {item.full_name}
               </a>
+              {item.signal && SIGNAL_BADGES[item.signal as SignalType] && (
+                <div className="mt-1.5">
+                  <span
+                    className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-xs font-medium bg-zinc-800 ${SIGNAL_BADGES[item.signal as SignalType].color}`}
+                  >
+                    {SIGNAL_BADGES[item.signal as SignalType].emoji}{" "}
+                    {SIGNAL_BADGES[item.signal as SignalType].label}
+                    <span className="text-zinc-500 font-normal ml-0.5">
+                      — {SIGNAL_BADGES[item.signal as SignalType].description}
+                    </span>
+                  </span>
+                </div>
+              )}
             </div>
           </div>
 

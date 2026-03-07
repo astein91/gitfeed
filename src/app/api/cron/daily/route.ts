@@ -28,35 +28,17 @@ export async function GET(request: Request) {
   const headers = { Authorization: `Bearer ${process.env.CRON_SECRET}` };
 
   try {
-    // Stage 1: Discovery — GH Archive + Hacker News + Reddit (parallel)
-    const [ghArchiveRes, hnRes, redditRes] = await Promise.allSettled([
-      fetch(`${baseUrl}/api/pipeline/discover/gharchive`, {
-        method: "POST",
-        headers,
-      }),
-      fetch(`${baseUrl}/api/pipeline/discover/hackernews`, {
-        method: "POST",
-        headers,
-      }),
-      fetch(`${baseUrl}/api/pipeline/discover/reddit`, {
-        method: "POST",
-        headers,
-      }),
-    ]);
+    // Stage 1: Discovery — GH Archive
+    const ghArchiveRes = await fetch(`${baseUrl}/api/pipeline/discover/gharchive`, {
+      method: "POST",
+      headers,
+    });
 
-    const ghArchiveResult = ghArchiveRes.status === "fulfilled" && ghArchiveRes.value.ok
-      ? await ghArchiveRes.value.json()
-      : { upserted: 0, error: ghArchiveRes.status === "rejected" ? ghArchiveRes.reason : "failed" };
+    const ghArchiveResult = ghArchiveRes.ok
+      ? await ghArchiveRes.json()
+      : { upserted: 0, error: "gharchive failed" };
 
-    const hnResult = hnRes.status === "fulfilled" && hnRes.value.ok
-      ? await hnRes.value.json()
-      : { upserted: 0, error: hnRes.status === "rejected" ? hnRes.reason : "failed" };
-
-    const redditResult = redditRes.status === "fulfilled" && redditRes.value.ok
-      ? await redditRes.value.json()
-      : { upserted: 0, error: redditRes.status === "rejected" ? redditRes.reason : "failed" };
-
-    console.log(`Daily discovery: GH Archive=${ghArchiveResult.upserted}, HN=${hnResult.upserted}, Reddit=${redditResult.upserted}`);
+    console.log(`Daily discovery: GH Archive=${ghArchiveResult.upserted}`);
 
     // Stage 2: Fetch trending from GitHub search
     const fetchRes = await fetch(`${baseUrl}/api/pipeline/fetch`, {
@@ -111,7 +93,7 @@ export async function GET(request: Request) {
     console.log(`Personalization: ${personalizeResult.users_processed} users cached`);
 
     // Update pipeline run
-    const totalDiscovered = (ghArchiveResult.upserted || 0) + (hnResult.upserted || 0) + (redditResult.upserted || 0);
+    const totalDiscovered = ghArchiveResult.upserted || 0;
     await db
       .from("pipeline_runs")
       .update({
@@ -128,8 +110,6 @@ export async function GET(request: Request) {
       pipeline_run_id: run.id,
       discovery: {
         gharchive: ghArchiveResult.upserted || 0,
-        hackernews: hnResult.upserted || 0,
-        reddit: redditResult.upserted || 0,
       },
       repos_fetched: fetchResult.repos_fetched,
       repos_scored: scoreResult.repos_scored,

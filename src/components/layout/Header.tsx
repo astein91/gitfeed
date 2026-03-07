@@ -59,7 +59,7 @@ export function Header() {
                   Context
                 </button>
                 <div className="relative group">
-                  <button className="text-xs text-zinc-400 hover:text-zinc-200 transition-colors px-2 py-1 rounded hover:bg-zinc-800">
+                  <button className="text-xs text-zinc-400 hover:text-zinc-200 transition-colors px-2 py-1 rounded hover:bg-zinc-800 max-w-[120px] sm:max-w-none truncate">
                     {user.email}
                   </button>
                   <div className="absolute right-0 top-full mt-1 bg-zinc-900 border border-zinc-700 rounded-lg shadow-xl opacity-0 group-hover:opacity-100 pointer-events-none group-hover:pointer-events-auto transition-opacity py-1 min-w-[120px]">

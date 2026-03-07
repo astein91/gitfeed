@@ -95,6 +95,30 @@ export interface FeedItem {
   star_velocity: number;
   score: number;
   star_acceleration_z: number;
+  has_post?: boolean;
   relevance_reason?: string;
   relevance_score?: number;
+}
+
+export interface RepoSearchItem {
+  repo_id: number;
+  full_name: string;
+  description: string | null;
+  language: string | null;
+  topics: string[];
+  stars: number;
+  forks: number;
+  owner_avatar: string;
+  homepage: string | null;
+  pushed_at: string;
+  created_at: string;
+  title: string;
+  summary: string;
+  star_velocity: number;
+  score: number;
+  star_acceleration_z: number;
+  signal: string | null;
+  has_post: boolean;
+  post_id: number | null;
+  search_rank: number;
 }
