@@ -1,0 +1,28 @@
+name: Daily Pipeline
+
+on:
+  schedule:
+    - cron: '0 15 * * *' # 8 AM PDT / 7 AM PST
+  workflow_dispatch: # Allow manual trigger
+
+jobs:
+  trigger-pipeline:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger daily pipeline
+        run: |
+          response=$(curl -s -w "\n%{http_code}" \
+            -X GET \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://www.gitfeed.dev/api/cron/daily")
+
+          http_code=$(echo "$response" | tail -1)
+          body=$(echo "$response" | head -n -1)
+
+          echo "Status: $http_code"
+          echo "Response: $body"
+
+          if [ "$http_code" -ne 200 ]; then
+            echo "::error::Pipeline failed with status $http_code"
+            exit 1
+          fi
