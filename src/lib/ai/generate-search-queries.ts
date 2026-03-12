@@ -1,30 +1,26 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI } from "@google/genai";
 import type { ProjectContext } from "@/types/search";
 
-const MODEL = "claude-haiku-4-5-20251001";
+const MODEL = "gemini-3.1-flash-lite-preview";
 
-let client: Anthropic | null = null;
+let ai: GoogleGenAI | null = null;
 
-function getClient(): Anthropic {
-  if (!client) {
-    client = new Anthropic();
+function getClient(): GoogleGenAI {
+  if (!ai) {
+    ai = new GoogleGenAI({ apiKey: process.env.GOOGLE_AI_API_KEY });
   }
-  return client;
+  return ai;
 }
 
 export async function generateSearchQueries(
   projects: ProjectContext[],
   interests?: string | null,
 ): Promise<string[]> {
-  const anthropic = getClient();
+  const client = getClient();
 
-  const message = await anthropic.messages.create({
+  const response = await client.models.generateContent({
     model: MODEL,
-    max_tokens: 512,
-    messages: [
-      {
-        role: "user",
-        content: `Given the developer's project context, generate 10-12 search queries to find relevant GitHub repositories. Focus on WHAT they're building, not what language or framework they use.
+    contents: `Given the developer's project context, generate 10-12 search queries to find relevant GitHub repositories. Focus on WHAT they're building, not what language or framework they use.
 
 CRITICAL: Keep queries SHORT — 1-2 words each. The search engine ANDs all terms, so longer queries return nothing. Use broad, common terms that appear in repo names and descriptions.
 
@@ -49,12 +45,13 @@ Each query: 1-2 words MAX. Good examples:
 Bad examples (TOO LONG, will match nothing):
 - "AI agent orchestration framework"
 - "real-time collaborative canvas"`,
-      },
-    ],
+    config: {
+      responseMimeType: "application/json",
+      temperature: 0.3,
+    },
   });
 
-  const text =
-    message.content[0].type === "text" ? message.content[0].text : "";
+  const text = response.text ?? "";
 
   const jsonMatch = text.match(/\{[\s\S]*\}/);
   if (!jsonMatch) {

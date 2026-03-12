@@ -1,16 +1,16 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI } from "@google/genai";
 import { SYSTEM_PROMPT, buildPostPrompt } from "./prompts";
 import type { GeneratedPost } from "@/types/pipeline";
 
-const MODEL = "claude-haiku-4-5-20251001";
+const MODEL = "gemini-3.1-flash-lite-preview";
 
-let client: Anthropic | null = null;
+let ai: GoogleGenAI | null = null;
 
-function getClient(): Anthropic {
-  if (!client) {
-    client = new Anthropic();
+function getClient(): GoogleGenAI {
+  if (!ai) {
+    ai = new GoogleGenAI({ apiKey: process.env.GOOGLE_AI_API_KEY });
   }
-  return client;
+  return ai;
 }
 
 export async function generatePost(repo: {
@@ -23,26 +23,26 @@ export async function generatePost(repo: {
   star_velocity: number;
   readme: string | null;
 }): Promise<GeneratedPost> {
-  const anthropic = getClient();
+  const client = getClient();
 
-  const message = await anthropic.messages.create({
+  const response = await client.models.generateContent({
     model: MODEL,
-    max_tokens: 1024,
-    system: SYSTEM_PROMPT,
-    messages: [
-      {
-        role: "user",
-        content: buildPostPrompt(repo),
-      },
-    ],
+    contents: buildPostPrompt(repo),
+    config: {
+      systemInstruction: SYSTEM_PROMPT,
+      responseMimeType: "application/json",
+      temperature: 0.3,
+    },
   });
 
-  const text =
-    message.content[0].type === "text" ? message.content[0].text : "";
+  const text = response.text ?? "";
 
-  // Parse JSON — strip markdown fences if the model adds them
-  const cleaned = text.replace(/^```(?:json)?\s*/, "").replace(/\s*```$/, "");
-  const parsed = JSON.parse(cleaned) as GeneratedPost;
+  const jsonMatch = text.match(/\{[\s\S]*\}/);
+  if (!jsonMatch) {
+    throw new Error("generate-post: no JSON found in response");
+  }
+
+  const parsed = JSON.parse(jsonMatch[0]) as GeneratedPost;
 
   // Validate required fields
   if (!parsed.title || !parsed.summary) {

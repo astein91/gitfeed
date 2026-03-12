@@ -1,15 +1,15 @@
-import Anthropic from "@anthropic-ai/sdk";
+import { GoogleGenAI } from "@google/genai";
 import type { ProjectContext, RankedResult } from "@/types/search";
 
-const MODEL = "claude-haiku-4-5-20251001";
+const MODEL = "gemini-3.1-flash-lite-preview";
 
-let client: Anthropic | null = null;
+let ai: GoogleGenAI | null = null;
 
-function getClient(): Anthropic {
-  if (!client) {
-    client = new Anthropic();
+function getClient(): GoogleGenAI {
+  if (!ai) {
+    ai = new GoogleGenAI({ apiKey: process.env.GOOGLE_AI_API_KEY });
   }
-  return client;
+  return ai;
 }
 
 interface SearchResult {
@@ -29,7 +29,7 @@ export async function rankResults(
 ): Promise<RankedResult[]> {
   if (results.length === 0) return [];
 
-  const anthropic = getClient();
+  const client = getClient();
 
   // Trim results for the prompt to avoid token overflow
   const trimmed = results.slice(0, 30).map((r) => ({
@@ -41,13 +41,9 @@ export async function rankResults(
     lang: r.language,
   }));
 
-  const message = await anthropic.messages.create({
+  const response = await client.models.generateContent({
     model: MODEL,
-    max_tokens: 2048,
-    messages: [
-      {
-        role: "user",
-        content: `Rank these GitHub repos by relevance to the developer's projects. Focus on semantic relevance — would this repo help them build what they're building? Would it solve a problem they likely face?
+    contents: `Rank these GitHub repos by relevance to the developer's projects. Focus on semantic relevance — would this repo help them build what they're building? Would it solve a problem they likely face?
 
 Return the top 15 most relevant repos only.
 
@@ -65,14 +61,14 @@ Rules:
 - relevance_reason: concise, specific to the developer's projects
 - Order by relevance_score descending
 - Only include repos with relevance_score >= 0.3`,
-      },
-    ],
+    config: {
+      responseMimeType: "application/json",
+      temperature: 0.3,
+    },
   });
 
-  const text =
-    message.content[0].type === "text" ? message.content[0].text : "";
+  const text = response.text ?? "";
 
-  // Extract JSON object from response — Claude may include commentary
   const jsonMatch = text.match(/\{[\s\S]*\}/);
   if (!jsonMatch) {
     console.error("rank-results: no JSON found in response:", text.slice(0, 200));

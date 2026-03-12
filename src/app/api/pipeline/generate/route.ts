@@ -118,9 +118,15 @@ export async function POST(request: Request) {
             category,
             signal,
             period: entry.period,
-            model_used: "claude-haiku-4-5-20251001",
+            model_used: "gemini-3.1-flash-lite-preview",
             pipeline_run_id: pipelineRunId,
           });
+
+          // Sync category to repos table
+          await db
+            .from("repos")
+            .update({ category })
+            .eq("id", repo.id);
 
           console.log(`Generated post for ${repo.full_name}`);
         }),

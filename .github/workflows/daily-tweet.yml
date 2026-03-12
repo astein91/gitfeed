@@ -1,0 +1,28 @@
+name: Daily Tweet
+
+on:
+  schedule:
+    - cron: '30 17 * * *' # 10:30 AM PDT / 9:30 AM PST
+  workflow_dispatch: # Allow manual trigger
+
+jobs:
+  trigger-tweet:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger daily tweet
+        run: |
+          response=$(curl -s -w "\n%{http_code}" \
+            -X GET \
+            -H "Authorization: Bearer ${{ secrets.CRON_SECRET }}" \
+            "https://www.gitfeed.dev/api/cron/tweet")
+
+          http_code=$(echo "$response" | tail -1)
+          body=$(echo "$response" | head -n -1)
+
+          echo "Status: $http_code"
+          echo "Response: $body"
+
+          if [ "$http_code" -ne 200 ]; then
+            echo "::error::Tweet failed with status $http_code"
+            exit 1
+          fi
